@@ -10,6 +10,9 @@ namespace mipet
     {
         private Mutex? _mutex;
         private bool _ownsMutex;
+        private EventWaitHandle? _showSignal;
+        private RegisteredWaitHandle? _showWait;
+        private bool _loaded;   // 설정을 정상적으로 읽은 뒤에만 저장
         private readonly Dictionary<string, MainWindow> _windows = new();
         private List<PetSettings> _pets = new();
         private CharacterListWindow? _list;
@@ -17,12 +20,39 @@ namespace mipet
 
         private void Application_Startup(object sender, StartupEventArgs e)
         {
+            // 원인을 알 수 없는 종료를 추적할 수 있도록 오류를 기록
+            AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+                PetSettings.Log(args.ExceptionObject.ToString() ?? "알 수 없는 오류");
+
             _mutex = new Mutex(true, "mipet.SingleInstance", out bool first);
-            if (!first) { _mutex.Dispose(); _mutex = null; Shutdown(); return; }
+            _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "mipet.ShowList");
+            if (!first)
+            {
+                // 이미 실행 중이면 기존 앱에 "목록을 보여줘"라고 알리고 종료
+                _showSignal.Set();
+                Shutdown();
+                return;
+            }
             _ownsMutex = true;
-            _pets = PetSettings.LoadAll();
+
+            try
+            {
+                _pets = PetSettings.LoadAll();
+            }
+            catch (Exception ex)
+            {
+                PetSettings.Log(ex.ToString());
+                MessageBox.Show(
+                    "설정 파일을 읽지 못했습니다. 저장된 내용을 보호하기 위해 종료합니다.\n" + ex.Message,
+                    "mipet");
+                Shutdown();
+                return;
+            }
+            _loaded = true;
+            AutoStart.RepairPath();
+
             if (_pets.Count == 0) _pets.Add(new PetSettings { Name = "캐릭터 1" });
-            PetSettings.SaveAll(_pets);
+            Save();
             foreach (var pet in _pets.Where(p => p.IsVisible).ToArray()) ShowPet(pet);
             EnsureList();
 
@@ -32,6 +62,11 @@ namespace mipet
             ApplyPetPriority();
 
             if (!_pets.Any(p => p.IsVisible)) ShowList();
+
+            _showWait = ThreadPool.RegisterWaitForSingleObject(
+                _showSignal,
+                (_, _) => Dispatcher.BeginInvoke(ShowList),
+                null, Timeout.Infinite, false);
         }
 
         public void ShowPet(PetSettings pet)
@@ -151,12 +186,24 @@ namespace mipet
             }
         }
 
-        private void Save() => PetSettings.SaveAll(_pets);
+        private void Save()
+        {
+            if (_loaded) PetSettings.SaveAll(_pets);
+        }
+
+        // 로그오프, 재부팅, 종료 직전에도 저장
+        protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+        {
+            Save();
+            base.OnSessionEnding(e);
+        }
 
         protected override void OnExit(ExitEventArgs e)
         {
             _priorityTimer?.Stop();
             Save();
+            _showWait?.Unregister(null);
+            _showSignal?.Dispose();
             if (_ownsMutex) _mutex?.ReleaseMutex();
             _mutex?.Dispose();
             base.OnExit(e);
