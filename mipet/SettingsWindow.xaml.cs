@@ -12,6 +12,23 @@ namespace mipet
         public SettingsWindow(PetSettings settings, Action onChanged)
         {
             InitializeComponent();
+            Title = $"{settings.Name} 설정";
+            var deactivationTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(250)
+            };
+            deactivationTimer.Tick += (_, _) =>
+            {
+                deactivationTimer.Stop();
+                if (IsVisible && !IsActive) Close();
+            };
+            Deactivated += (_, _) =>
+            {
+                deactivationTimer.Stop();
+                deactivationTimer.Start();
+            };
+            Activated += (_, _) => deactivationTimer.Stop();
+            Closed += (_, _) => deactivationTimer.Stop();
             _settings = settings;
             _onChanged = onChanged;
             LoadToControls();
@@ -49,7 +66,20 @@ namespace mipet
         {
             if (_loading) return;
 
-            AutoStart.SetEnabled(AutoStartCheck.IsChecked == true);
+            bool enable = AutoStartCheck.IsChecked == true;
+
+            if (AutoStart.SetEnabled(enable, out string? error))
+                return;
+
+            _loading = true;
+            AutoStartCheck.IsChecked = AutoStart.IsEnabled();
+            _loading = false;
+
+            MessageBox.Show(
+                $"자동 시작 설정에 실패했습니다.\n{error}",
+                "mipet",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
         }
 
         private void Reset_Click(object sender, RoutedEventArgs e)

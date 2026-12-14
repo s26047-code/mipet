@@ -23,29 +23,80 @@ namespace mipet
         public const double Damping = 3.0;
         public const double SpringStrength = 60;
         public const double IdleWiggle = 1.5;
-        private static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "mipet", "settings.json");
+        private static string Folder => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "mipet");
+        private static string FilePath => Path.Combine(Folder, "settings.json");
+        private static string BackupPath => FilePath + ".bak";
+        private static string TempPath => FilePath + ".tmp";
 
+        // 저장 파일이 아예 없으면 빈 목록, 있는데 읽을 수 없으면 예외
         public static List<PetSettings> LoadAll()
         {
+            if (!File.Exists(FilePath) && !File.Exists(BackupPath)) return new();
+
             try
             {
-                if (!File.Exists(FilePath)) return new();
-                string json = File.ReadAllText(FilePath);
-                using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.ValueKind == JsonValueKind.Array)
-                    return JsonSerializer.Deserialize<List<PetSettings>>(json) ?? new();
-                var old = JsonSerializer.Deserialize<PetSettings>(json);
-                if (old != null) { old.Id = string.IsNullOrWhiteSpace(old.Id) ? Guid.NewGuid().ToString("N") : old.Id; old.Name = "캐릭터 1"; return new() { old }; }
+                return Read(FilePath);
             }
-            catch { }
-            return new();
+            catch (Exception ex) when (File.Exists(BackupPath))
+            {
+                Log("설정 파일을 읽지 못해 백업을 사용합니다: " + ex.Message);
+                var pets = Read(BackupPath);
+                // 손상된 파일은 따로 보관하고, 정상 백업을 덮어쓰지 않게 치움
+                if (File.Exists(FilePath))
+                    File.Move(FilePath, FilePath + $".broken-{DateTime.Now:yyyyMMdd-HHmmss}");
+                return pets;
+            }
         }
+
+        private static List<PetSettings> Read(string path)
+        {
+            string json = File.ReadAllText(path);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                return JsonSerializer.Deserialize<List<PetSettings>>(json)
+                       ?? throw new InvalidDataException("설정 내용이 비어 있습니다.");
+
+            // 예전 형식(캐릭터 1개)
+            var old = JsonSerializer.Deserialize<PetSettings>(json)
+                      ?? throw new InvalidDataException("설정 내용이 비어 있습니다.");
+            if (string.IsNullOrWhiteSpace(old.Id)) old.Id = Guid.NewGuid().ToString("N");
+            old.Name = "캐릭터 1";
+            return new() { old };
+        }
+
+        // 임시 파일에 다 쓴 다음 교체: 쓰는 도중 꺼져도 기존 파일이 남음
         public static void SaveAll(IEnumerable<PetSettings> pets)
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-                File.WriteAllText(FilePath, JsonSerializer.Serialize(pets, new JsonSerializerOptions { WriteIndented = true }));
+                Directory.CreateDirectory(Folder);
+                byte[] data = JsonSerializer.SerializeToUtf8Bytes(
+                    pets, new JsonSerializerOptions { WriteIndented = true });
+
+                using (var stream = new FileStream(TempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(data);
+                    stream.Flush(flushToDisk: true);
+                }
+
+                if (File.Exists(FilePath)) File.Replace(TempPath, FilePath, BackupPath);
+                else File.Move(TempPath, FilePath);
+            }
+            catch (Exception ex)
+            {
+                Log("설정 저장 실패: " + ex.Message);
+            }
+        }
+
+        // %AppData%\mipet\error.log
+        public static void Log(string message)
+        {
+            try
+            {
+                Directory.CreateDirectory(Folder);
+                File.AppendAllText(Path.Combine(Folder, "error.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}{Environment.NewLine}");
             }
             catch { }
         }
